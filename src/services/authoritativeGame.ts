@@ -67,7 +67,7 @@ export async function getAuthoritativeRound(): Promise<AuthoritativeRound | null
   if (!data) return null;
 
   // Sync server clock offset using current server timestamp if available
-  const serverTimeIso = data.started_at || data.scheduled_start_at || data.ended_at;
+  const serverTimeIso = data.server_now ?? data.server_time;
   if (serverTimeIso) {
     updateServerOffset(serverTimeIso);
   }
@@ -299,85 +299,83 @@ export function visualMultiplier(round: AuthoritativeRound, nowMs = serverNowMs(
   return round.crashPoint != null ? Math.min(visual, round.crashPoint) : visual;
 }
 
-export function subscribeToAuthoritativeRound(
-  onRound: (round: AuthoritativeRound) => void,
-  intervalMs = 500
-) {
-  let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let previousKey = '';
+const roundListeners = new Set<(round: AuthoritativeRound) => void>();
+let roundTimer: ReturnType<typeof setTimeout> | undefined;
+let roundRequestInFlight = false;
+let lastRound: AuthoritativeRound | null = null;
+let previousRoundKey = '';
+let roundFailures = 0;
+let roundProgressAt = Date.now();
+let nextRecoveryAt = 0;
+let recoveryInFlight = false;
 
-  const poll = async () => {
-    if (stopped) return;
-
+function recoverStalledRound(round: AuthoritativeRound) {
+  const now = Date.now();
+  if (recoveryInFlight || now < nextRecoveryAt || now - roundProgressAt < 20000) return;
+  const expectedTransition = round.status === 'COUNTDOWN' && round.scheduledStartAt
+    ? Date.parse(round.scheduledStartAt) : null;
+  if (expectedTransition !== null && expectedTransition > now) return;
+  nextRecoveryAt = now + 15000 + Math.floor(Math.random() * 5000);
+  recoveryInFlight = true;
+  void (async () => {
     try {
-      const round = await getAuthoritativeRound();
-      if (round) {
-        const key = [
-          round.id,
-          round.status,
-          round.startedAt,
-          round.endedAt,
-          round.crashPoint ?? '',
-          round.totalBetsAmount,
-          round.totalPayoutAmount,
-        ].join(':');
-
-        if (key !== previousKey) {
-          previousKey = key;
-          onRound(round);
-        }
-      }
+      await supabase.rpc('client_tick_engine').abortSignal(AbortSignal.timeout(5000));
     } catch (error) {
-      console.warn('[SKY-BIRD] authoritative round poll failed:', error);
+      console.warn('[SKY-BIRD] round recovery request failed:', error);
     } finally {
-      if (!stopped) timer = setTimeout(poll, intervalMs);
+      recoveryInFlight = false;
     }
-  };
-
-  void poll();
-
-  return () => {
-    stopped = true;
-    if (timer) clearTimeout(timer);
-  };
+  })();
 }
 
-/**
- * Client-side engine fallback.
- *
- * Calls public.client_tick_engine() every 250 ms so the game state advances
- * even when the persistent Node.js worker (npm run engine) is not running.
- *
- * When the server worker IS running it holds the advisory lock and this
- * function returns immediately without doing financial work.
- *
- * Call startClientEngineLoop() once on app boot and store the returned stop().
- */
-export function startClientEngineLoop(tickMs = 250) {
-  if (!isSupabaseConfigured) {
-    console.warn('[SKY-BIRD] Client engine loop skipped: Supabase not configured');
-    return () => {};
+function deliverRound(listener: (round: AuthoritativeRound) => void, round: AuthoritativeRound) {
+  void Promise.resolve().then(() => {
+    if (roundListeners.has(listener)) return listener(round);
+  }).catch(error => console.warn('[SKY-BIRD] round listener failed:', error));
+}
+
+async function pollRound() {
+  if (!roundListeners.size || roundRequestInFlight) return;
+  roundRequestInFlight = true;
+  try {
+    const round = await getAuthoritativeRound();
+    roundFailures = 0;
+    if (round && roundListeners.size) {
+      if (!lastRound || lastRound.id !== round.id || lastRound.status !== round.status ||
+          lastRound.scheduledStartAt !== round.scheduledStartAt) {
+        roundProgressAt = Date.now();
+      }
+      const key = [
+        round.id, round.status, round.startedAt, round.endedAt, round.scheduledStartAt,
+        round.crashPoint, round.totalBetsAmount, round.totalPayoutAmount,
+      ].join(':');
+      if (key !== previousRoundKey) {
+        previousRoundKey = key;
+        lastRound = round;
+        for (const listener of roundListeners) deliverRound(listener, round);
+      }
+      recoverStalledRound(round);
+    }
+  } catch (error) {
+    if (roundFailures === 0) console.warn('[SKY-BIRD] authoritative round poll failed:', error);
+    roundFailures = Math.min(roundFailures + 1, 5);
+  } finally {
+    roundRequestInFlight = false;
+    if (roundListeners.size) roundTimer = setTimeout(pollRound, Math.min(15000, 500 * 2 ** roundFailures));
   }
-
-  let stopped = false;
-
-  const tick = async () => {
-    if (stopped) return;
-    try {
-      await supabase.rpc('client_tick_engine');
-    } catch {
-      // Silently ignore — the function may not exist yet (requires FIX_CLIENT_ENGINE_TICK.sql)
-    }
-    if (!stopped) setTimeout(tick, tickMs);
-  };
-
-  // Small initial delay to let the subscription settle first
-  const initial = setTimeout(tick, 500);
-
-  return () => {
-    stopped = true;
-    clearTimeout(initial);
-  };
 }
 
+export function subscribeToAuthoritativeRound(onRound: (round: AuthoritativeRound) => void) {
+  roundListeners.add(onRound);
+  if (lastRound) deliverRound(onRound, lastRound);
+  if (roundListeners.size === 1) void pollRound();
+  return () => {
+    roundListeners.delete(onRound);
+    if (!roundListeners.size) {
+      clearTimeout(roundTimer);
+      lastRound = null;
+      previousRoundKey = '';
+      roundFailures = 0;
+    }
+  };
+}

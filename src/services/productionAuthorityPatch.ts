@@ -71,7 +71,7 @@ function startAuthority() {
     authoritativeRound = round;
     void refreshBets(round);
     store.notify();
-  }, 500);
+  });
 
   // Re-render the presentation lobby every 100ms so BOT entries & exits feel fluid and real-time.
   lobbyRefreshTimer = setInterval(() => {

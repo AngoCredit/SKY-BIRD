@@ -13,7 +13,7 @@ import {
   Loader2,
   KeyRound,
 } from 'lucide-react';
-import { store } from '../../services/store';
+import { loginAdminServer } from '../../services/productionSecurityPatch';
 import { supabase, isSupabaseConfigured } from '../../services/supabase';
 import { audioManager } from '../../services/audioManager';
 
@@ -68,9 +68,9 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onLoginSuccess, 
     audioManager.playButtonClick();
 
     try {
-      // store.loginAdmin authenticates against Supabase Auth and verifies the
+      // loginAdminServer authenticates against Supabase Auth and verifies the
       // persisted server-side profile role/status.
-      const profile = await withTimeout(store.loginAdmin(email.trim().toLowerCase(), password));
+      const profile = await withTimeout(loginAdminServer(email.trim().toLowerCase(), password));
 
       if (!profile || profile.role !== 'admin' || profile.status !== 'active') throw new Error('ADMIN_REQUIRED');
 

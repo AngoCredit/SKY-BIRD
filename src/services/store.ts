@@ -418,7 +418,7 @@ class SkybirdStore {
     return () => this.listeners.delete(listener);
   }
 
-  private notify() {
+  public notify() {
     this.saveToStorage();
     this.listeners.forEach((l) => l());
   }

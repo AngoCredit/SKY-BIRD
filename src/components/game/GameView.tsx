@@ -12,7 +12,7 @@ import { FairnessModal } from './FairnessModal';
 import { Volume2, VolumeX, HelpCircle, PlusCircle, X } from 'lucide-react';
 import { useTranslation } from '../../services/i18n';
 import { supabase } from '../../services/supabase';
-import { authoritativeCashout, authoritativePlaceBet, authoritativeCancelBet, subscribeToAuthoritativeRound, visualMultiplier, getAuthoritativeRoundBets, startClientEngineLoop, getRoundTimeline, type RoundTimeline } from '../../services/authoritativeGame';
+import { authoritativeCashout, authoritativePlaceBet, authoritativeCancelBet, subscribeToAuthoritativeRound, visualMultiplier, getAuthoritativeRoundBets, getRoundTimeline, type RoundTimeline } from '../../services/authoritativeGame';
 
 interface GameViewProps {
   currentUser: User;
@@ -106,9 +106,6 @@ export const GameView: React.FC<GameViewProps> = ({ currentUser, onOpenDeposit }
   }, [currentUser.id]);
 
   useEffect(() => () => audioManager.forceStopFlightAmbient(), []);
-
-  // Client-side engine fallback: keeps rounds advancing when the server worker is down
-  useEffect(() => startClientEngineLoop(250), []);
 
   const getAltitudeStage = (mult: number): AltitudeStage => {
     if (mult < 1.50) return 'STAGE_1_BLUE_SKY';
@@ -296,7 +293,7 @@ export const GameView: React.FC<GameViewProps> = ({ currentUser, onOpenDeposit }
           audioManager.playCrash();
         });
       }
-    }, 500);
+    });
     return unsubscribe;
   }, [applyAuthoritativeBets, triggerAutoBets]);
 
