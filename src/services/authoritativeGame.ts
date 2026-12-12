@@ -305,6 +305,28 @@ let roundRequestInFlight = false;
 let lastRound: AuthoritativeRound | null = null;
 let previousRoundKey = '';
 let roundFailures = 0;
+let roundProgressAt = Date.now();
+let nextRecoveryAt = 0;
+let recoveryInFlight = false;
+
+function recoverStalledRound(round: AuthoritativeRound) {
+  const now = Date.now();
+  if (recoveryInFlight || now < nextRecoveryAt || now - roundProgressAt < 20000) return;
+  const expectedTransition = round.status === 'COUNTDOWN' && round.scheduledStartAt
+    ? Date.parse(round.scheduledStartAt) : null;
+  if (expectedTransition !== null && expectedTransition > now) return;
+  nextRecoveryAt = now + 15000 + Math.floor(Math.random() * 5000);
+  recoveryInFlight = true;
+  void (async () => {
+    try {
+      await supabase.rpc('client_tick_engine').abortSignal(AbortSignal.timeout(5000));
+    } catch (error) {
+      console.warn('[SKY-BIRD] round recovery request failed:', error);
+    } finally {
+      recoveryInFlight = false;
+    }
+  })();
+}
 
 function deliverRound(listener: (round: AuthoritativeRound) => void, round: AuthoritativeRound) {
   void Promise.resolve().then(() => {
@@ -319,6 +341,10 @@ async function pollRound() {
     const round = await getAuthoritativeRound();
     roundFailures = 0;
     if (round && roundListeners.size) {
+      if (!lastRound || lastRound.id !== round.id || lastRound.status !== round.status ||
+          lastRound.scheduledStartAt !== round.scheduledStartAt) {
+        roundProgressAt = Date.now();
+      }
       const key = [
         round.id, round.status, round.startedAt, round.endedAt, round.scheduledStartAt,
         round.crashPoint, round.totalBetsAmount, round.totalPayoutAmount,
@@ -328,6 +354,7 @@ async function pollRound() {
         lastRound = round;
         for (const listener of roundListeners) deliverRound(listener, round);
       }
+      recoverStalledRound(round);
     }
   } catch (error) {
     if (roundFailures === 0) console.warn('[SKY-BIRD] authoritative round poll failed:', error);
