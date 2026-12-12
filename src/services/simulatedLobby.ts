@@ -73,6 +73,7 @@ export function getSimulatedLobbyBets(round: GameRound | null, multiplier?: numb
     status: round.status as any,
     startedAt: round.startedAt ? new Date(round.startedAt).toISOString() : null,
     endedAt: round.endedAt ? new Date(round.endedAt).toISOString() : null,
+    scheduledStartAt: null,
     crashPoint: round.crashPoint,
     serverSeedHash: round.serverSeedHash,
     clientSeed: round.clientSeed,

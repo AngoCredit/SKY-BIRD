@@ -24,7 +24,7 @@ async function profile() {
 }
 
 // Supabase Auth is the only admin authentication mechanism.
-store.loginAdmin = (async (email: string, password: string, _pin?: string) => {
+export async function loginAdminServer(email: string, password: string) {
   if (!isSupabaseConfigured) throw new Error('SUPABASE_NOT_CONFIGURED');
   const { data, error } = await supabase.auth.signInWithPassword({email: email.trim().toLowerCase(), password});
   if (error || !data.user) throw new Error(error?.message || 'INVALID_CREDENTIALS');
@@ -34,7 +34,8 @@ store.loginAdmin = (async (email: string, password: string, _pin?: string) => {
     throw new Error('ADMIN_REQUIRED');
   }
   return p;
-}) as any;
+}
+store.loginAdmin = loginAdminServer as any;
 
 // Browser role switching is forbidden in production.
 store.switchRole = (() => { throw new Error('ROLE_SWITCH_FORBIDDEN'); }) as any;
@@ -59,7 +60,8 @@ store.rejectWithdrawal = (async (transactionId: string, reason?: string) =>
   adminSetTransactionStatusServer(transactionId, 'cancelled', reason)) as any;
 
 // KYC writes must use private storage paths + SECURITY DEFINER RPCs.
-store.submitKYC = (async (idDocumentPath: string, selfiePath: string, airtmAccount: string, whatsappNumber: string) =>
-  submitKycServer(idDocumentPath, selfiePath, airtmAccount, whatsappNumber)) as any;
-store.approveKYC = (async (kycId: string) => adminReviewKycServer(kycId, 'approved')) as any;
-store.rejectKYC = (async (kycId: string, reason?: string) => adminReviewKycServer(kycId, 'rejected', reason)) as any;
+Object.assign(store, {
+  submitKYC: submitKycServer,
+  approveKYC: (kycId: string) => adminReviewKycServer(kycId, 'approved'),
+  rejectKYC: (kycId: string, reason?: string) => adminReviewKycServer(kycId, 'rejected', reason),
+});

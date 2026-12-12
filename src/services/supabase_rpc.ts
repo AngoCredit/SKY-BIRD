@@ -45,7 +45,54 @@ function polling<T>(work:()=>Promise<T>,on:(v:T)=>void,interval:number){let stop
 export function subscribeToWalletChanges(userId:string,onBalanceChange:(availableBalance:number,lockedBalance:number)=>void){if(!isSupabaseConfigured)return()=>{};return polling(async()=>{const {data,error}=await supabase.from('wallets').select('available_balance,locked_balance').eq('user_id',userId).maybeSingle();if(error||!data)return null;return data;},(row:any)=>{if(row)onBalanceChange(Number(row.available_balance??0),Number(row.locked_balance??0));},1000);}
 export function subscribeToActiveBets(roundId:string,onBetsChange:(bets:any[])=>void){if(!isSupabaseConfigured)return()=>{};return polling(async()=>{const {data,error}=await supabase.rpc('get_public_round_bets',{p_round_id:roundId});if(error)throw error;return data??[];},onBetsChange,1000);}
 export function subscribeToSupportMessages(onMessage:(message:any)=>void){if(!isSupabaseConfigured)return()=>{};return polling(async()=>{const {data,error}=await supabase.from('support_messages').select('*').order('created_at',{ascending:true}).limit(200);if(error)throw error;return data??[];},(rows:any[])=>rows.forEach(onMessage),1500);}
-export function subscribeToTransactions(onTransactionChange:(transaction:any)=>void){if(!isSupabaseConfigured)return()=>{};return polling(async()=>{const {data,error}=await supabase.from('transactions').select('*').order('created_at',{ascending:false}).limit(200);if(error)throw error;return data??[];},(rows:any[])=>rows.forEach(onTransactionChange),1500);}
+export function subscribeToTransactions(onTransactionChange:(transaction:any)=>void){
+ if(!isSupabaseConfigured)return()=>{};
+ let userId:string|null=null;
+ let generation=0,failures=0;
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ let pending:AbortController|undefined;
+ function reset(){
+  generation++;
+  clearTimeout(timer);
+  pending?.abort();
+  failures=0;
+ }
+ async function refresh(version:number){
+  if(version!==generation||!userId)return;
+  const controller=new AbortController();
+  pending=controller;
+  try{
+   const {data,error}=await supabase.from('transactions').select('*')
+    .order('created_at',{ascending:false}).limit(200).abortSignal(controller.signal);
+   if(version!==generation)return;
+   // A permission denial persists until the session or its grants change.
+   if(error?.code==='42501')return;
+   if(error)throw error;
+   failures=0;
+   for(const row of data??[]){
+    if(version!==generation)break;
+    onTransactionChange(row);
+   }
+  }catch{
+   if(version!==generation)return;
+   failures++;
+  }finally{
+   if(pending===controller)pending=undefined;
+  }
+  if(version===generation)timer=setTimeout(()=>void refresh(version),Math.min(60000,15000*2**Math.min(failures,2)));
+ }
+ const {data:{subscription}}=supabase.auth.onAuthStateChange((_event,session)=>{
+  const nextId=session?.user.id??null;
+  if(nextId===userId)return;
+  reset();
+  userId=nextId;
+  if(nextId){
+   const version=generation;
+   timer=setTimeout(()=>void refresh(version),0);
+  }
+ });
+ return()=>{reset();subscription.unsubscribe()};
+}
 export function subscribeToProfiles(onProfileChange:(profile:any)=>void){if(!isSupabaseConfigured)return()=>{};return polling(async()=>{const {data,error}=await supabase.from('profiles').select('*').order('created_at',{ascending:false}).limit(500);if(error)throw error;return data??[];},(rows:any[])=>rows.forEach(onProfileChange),2000);}
 
 export async function uploadKYCDocument(userId:string,file:File,documentType:'id_document'|'selfie'){if(!isSupabaseConfigured)return{path:null,error:'Supabase não configurado.'};const extension=file.type==='application/pdf'?'pdf':file.type==='image/png'?'png':'jpg';const filePath=`${userId}/${documentType}_${Date.now()}.${extension}`;try{const {error}=await supabase.storage.from('kyc-private').upload(filePath,file,{upsert:false,contentType:file.type,cacheControl:'3600'});if(error)return{path:null,error:error.message};return{path:filePath,error:null};}catch(e){return{path:null,error:e instanceof Error?e.message:'KYC_UPLOAD_FAILED'};}}

@@ -67,7 +67,7 @@ export async function getAuthoritativeRound(): Promise<AuthoritativeRound | null
   if (!data) return null;
 
   // Sync server clock offset using current server timestamp if available
-  const serverTimeIso = data.started_at || data.scheduled_start_at || data.ended_at;
+  const serverTimeIso = data.server_now ?? data.server_time;
   if (serverTimeIso) {
     updateServerOffset(serverTimeIso);
   }
@@ -306,18 +306,22 @@ export function subscribeToAuthoritativeRound(
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let previousKey = '';
+  let failures = 0;
 
   const poll = async () => {
     if (stopped) return;
 
     try {
       const round = await getAuthoritativeRound();
+      if (stopped) return;
+      failures = 0;
       if (round) {
         const key = [
           round.id,
           round.status,
           round.startedAt,
           round.endedAt,
+          round.scheduledStartAt,
           round.crashPoint ?? '',
           round.totalBetsAmount,
           round.totalPayoutAmount,
@@ -329,9 +333,11 @@ export function subscribeToAuthoritativeRound(
         }
       }
     } catch (error) {
-      console.warn('[SKY-BIRD] authoritative round poll failed:', error);
+      if (stopped) return;
+      if (failures === 0) console.warn('[SKY-BIRD] authoritative round poll failed:', error);
+      failures = Math.min(failures + 1, 5);
     } finally {
-      if (!stopped) timer = setTimeout(poll, intervalMs);
+      if (!stopped) timer = setTimeout(poll, Math.max(intervalMs, Math.min(15000, intervalMs * 2 ** failures)));
     }
   };
 
