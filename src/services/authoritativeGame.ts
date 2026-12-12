@@ -299,91 +299,56 @@ export function visualMultiplier(round: AuthoritativeRound, nowMs = serverNowMs(
   return round.crashPoint != null ? Math.min(visual, round.crashPoint) : visual;
 }
 
-export function subscribeToAuthoritativeRound(
-  onRound: (round: AuthoritativeRound) => void,
-  intervalMs = 500
-) {
-  let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let previousKey = '';
-  let failures = 0;
+const roundListeners = new Set<(round: AuthoritativeRound) => void>();
+let roundTimer: ReturnType<typeof setTimeout> | undefined;
+let roundRequestInFlight = false;
+let lastRound: AuthoritativeRound | null = null;
+let previousRoundKey = '';
+let roundFailures = 0;
 
-  const poll = async () => {
-    if (stopped) return;
+function deliverRound(listener: (round: AuthoritativeRound) => void, round: AuthoritativeRound) {
+  void Promise.resolve().then(() => {
+    if (roundListeners.has(listener)) return listener(round);
+  }).catch(error => console.warn('[SKY-BIRD] round listener failed:', error));
+}
 
-    try {
-      const round = await getAuthoritativeRound();
-      if (stopped) return;
-      failures = 0;
-      if (round) {
-        const key = [
-          round.id,
-          round.status,
-          round.startedAt,
-          round.endedAt,
-          round.scheduledStartAt,
-          round.crashPoint ?? '',
-          round.totalBetsAmount,
-          round.totalPayoutAmount,
-        ].join(':');
-
-        if (key !== previousKey) {
-          previousKey = key;
-          onRound(round);
-        }
+async function pollRound() {
+  if (!roundListeners.size || roundRequestInFlight) return;
+  roundRequestInFlight = true;
+  try {
+    const round = await getAuthoritativeRound();
+    roundFailures = 0;
+    if (round && roundListeners.size) {
+      const key = [
+        round.id, round.status, round.startedAt, round.endedAt, round.scheduledStartAt,
+        round.crashPoint, round.totalBetsAmount, round.totalPayoutAmount,
+      ].join(':');
+      if (key !== previousRoundKey) {
+        previousRoundKey = key;
+        lastRound = round;
+        for (const listener of roundListeners) deliverRound(listener, round);
       }
-    } catch (error) {
-      if (stopped) return;
-      if (failures === 0) console.warn('[SKY-BIRD] authoritative round poll failed:', error);
-      failures = Math.min(failures + 1, 5);
-    } finally {
-      if (!stopped) timer = setTimeout(poll, Math.max(intervalMs, Math.min(15000, intervalMs * 2 ** failures)));
     }
-  };
-
-  void poll();
-
-  return () => {
-    stopped = true;
-    if (timer) clearTimeout(timer);
-  };
-}
-
-/**
- * Client-side engine fallback.
- *
- * Calls public.client_tick_engine() every 250 ms so the game state advances
- * even when the persistent Node.js worker (npm run engine) is not running.
- *
- * When the server worker IS running it holds the advisory lock and this
- * function returns immediately without doing financial work.
- *
- * Call startClientEngineLoop() once on app boot and store the returned stop().
- */
-export function startClientEngineLoop(tickMs = 250) {
-  if (!isSupabaseConfigured) {
-    console.warn('[SKY-BIRD] Client engine loop skipped: Supabase not configured');
-    return () => {};
+  } catch (error) {
+    if (roundFailures === 0) console.warn('[SKY-BIRD] authoritative round poll failed:', error);
+    roundFailures = Math.min(roundFailures + 1, 5);
+  } finally {
+    roundRequestInFlight = false;
+    if (roundListeners.size) roundTimer = setTimeout(pollRound, Math.min(15000, 500 * 2 ** roundFailures));
   }
-
-  let stopped = false;
-
-  const tick = async () => {
-    if (stopped) return;
-    try {
-      await supabase.rpc('client_tick_engine');
-    } catch {
-      // Silently ignore — the function may not exist yet (requires FIX_CLIENT_ENGINE_TICK.sql)
-    }
-    if (!stopped) setTimeout(tick, tickMs);
-  };
-
-  // Small initial delay to let the subscription settle first
-  const initial = setTimeout(tick, 500);
-
-  return () => {
-    stopped = true;
-    clearTimeout(initial);
-  };
 }
 
+export function subscribeToAuthoritativeRound(onRound: (round: AuthoritativeRound) => void) {
+  roundListeners.add(onRound);
+  if (lastRound) deliverRound(onRound, lastRound);
+  if (roundListeners.size === 1) void pollRound();
+  return () => {
+    roundListeners.delete(onRound);
+    if (!roundListeners.size) {
+      clearTimeout(roundTimer);
+      lastRound = null;
+      previousRoundKey = '';
+      roundFailures = 0;
+    }
+  };
+}

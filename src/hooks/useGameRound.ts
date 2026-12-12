@@ -49,7 +49,7 @@ export function useGameRound(){
                 unsubscribe = subscribeToAuthoritativeRound((newRound) => {
                     setRound(newRound);
                     handleRoundChange(newRound);
-                }, 500);
+                });
             } catch (error) {
                 console.error("[SKY-BIRD] round init error", error);
             }
